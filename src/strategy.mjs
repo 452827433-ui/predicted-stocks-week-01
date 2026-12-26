@@ -9,44 +9,51 @@ export function createDayState(dayKey, openEquity) {
     lockedFloor: RISK.maxDailyLossFrac,
     haltedForDay: false,
     haltReason: null,
+    orbSeedAttempted: false,
     dayFills: 0,
     ticks: 0,
-    symbols: {},     // sym -> { orbHigh, orbLow, orbReady, emaFast, emaSlow, vwapNum, vwapDen, lastVol, lastPrice, histVol }
+    symbols: {},     // sym -> { orbHigh, orbLow, orbReady, emaFast, emaSlow, vwapNum, vwapDen, lastVol, lastPrice, openPrice, dailyVol }
     pairCooldown: {},// pairId -> ticks remaining
     posMeta: {},     // sym -> { entryPrice, peakPrice, stopPrice, entryTick, pairId, dir }
   };
 }
 
 export function updateSymbolState(day, sym, q, etMin, seededDailyVol = null) {
+  const quoteIsToday = typeof q.lastTime === 'string' && q.lastTime.includes(day.dayKey);
+  const safeOpen = quoteIsToday && q.open > 0 ? q.open : q.last;
   let s = day.symbols[sym];
-  if (!s) {
+  if (!s || !(s.emaFast > 0)) {
+    const preOrbReady = Boolean(s?.orbReady);
+    const preOrbHigh = s?.orbHigh > 0 ? s.orbHigh : q.last;
+    const preOrbLow = s?.orbLow > 0 ? s.orbLow : q.last;
     s = {
-      orbHigh: q.high > 0 ? q.high : q.last,
-      orbLow: q.low > 0 ? q.low : q.last,
-      orbReady: etMin >= SESSION.orbEndMin,
+      orbHigh: preOrbReady ? preOrbHigh : q.last,
+      orbLow: preOrbReady ? preOrbLow : q.last,
+      orbReady: preOrbReady || etMin >= SESSION.orbEndMin,
       emaFast: q.last,
       emaSlow: q.last,
       vwapNum: q.last,
       vwapDen: 1,
       lastVol: q.volume,
       lastPrice: q.last,
-      openPrice: q.open > 0 ? q.open : q.last,
+      openPrice: safeOpen,
       dailyVol: seededDailyVol ?? 0.025,
     };
     day.symbols[sym] = s;
     return s;
   }
 
-  if (q.open > 0 && s.openPrice <= 0) s.openPrice = q.open;
+  if (quoteIsToday && q.open > 0 && !(s.openPrice > 0)) s.openPrice = q.open;
   if (etMin < SESSION.orbEndMin) {
-    s.orbHigh = Math.max(s.orbHigh, q.high > 0 ? q.high : q.last);
-    s.orbLow = Math.min(s.orbLow, q.low > 0 ? q.low : q.last);
+    // Track opening range strictly from live ticks so prior-day CNBC high/low never pollutes ORB
+    s.orbHigh = Math.max(s.orbHigh, q.last);
+    s.orbLow = Math.min(s.orbLow, q.last);
   } else {
     s.orbReady = true;
     // If booted mid-day without chart seed, ensure ORB stays well-formed
     if (!(s.orbHigh >= s.orbLow && s.orbLow > 0)) {
-      s.orbHigh = Math.max(q.open, q.last);
-      s.orbLow = Math.min(q.open, q.last);
+      s.orbHigh = Math.max(s.openPrice || q.last, q.last);
+      s.orbLow = Math.min(s.openPrice || q.last, q.last);
     }
   }
 

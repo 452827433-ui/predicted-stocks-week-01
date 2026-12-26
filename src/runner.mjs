@@ -121,14 +121,13 @@ async function main() {
     `totalOrders=${recon.totalOrders} stockSession=${stockClock?.session} nextOpen=${stockClock?.next_open}`
   );
 
-  const volSeeds = await seedDailyVols(ALL_SYMBOLS);
+  let volSeeds = await seedDailyVols(ALL_SYMBOLS);
   console.log(`[boot] seeded daily ATR/range vol for ${volSeeds.size}/${ALL_SYMBOLS.length} symbols`);
 
   let day = loadRuntime();
 
   while (true) {
     const ny = getNewYorkClock();
-    const marketOpen = Boolean(stockClock?.takes_market_orders) || FORCE_SESSION;
 
     try {
       const [liveClock, account, positions] = await Promise.all([
@@ -141,9 +140,27 @@ async function main() {
       const bp = Number(account.buying_power ?? 0);
       const inRegularSession = sc?.session === 'regular' || sc?.takes_market_orders === true;
 
+      if (!inRegularSession && !FORCE_SESSION) {
+        console.log(
+          `[${ny.hhmm}] idle session=${sc?.session} eq=$${equity.toFixed(2)} bp=$${bp.toFixed(0)} ` +
+          `pos=${positions.size} nextOpen=${sc?.next_open}`
+        );
+        if (ONCE) break;
+        const sleepSec = ny.etMin >= SESSION.openMin - 10 && ny.etMin < SESSION.openMin ? 15 : 180;
+        await new Promise((r) => setTimeout(r, sleepSec * 1000));
+        continue;
+      }
+
       if (!day || day.dayKey !== ny.dayKey) {
         day = createDayState(ny.dayKey, equity);
-        console.log(`[day] initialized ${ny.dayKey} openEquity=$${equity.toFixed(2)}`);
+        volSeeds = await seedDailyVols(ALL_SYMBOLS);
+        console.log(`[day] initialized ${ny.dayKey} openEquity=$${equity.toFixed(2)} volSeeds=${volSeeds.size}/${ALL_SYMBOLS.length}`);
+      }
+
+      const effectiveEtMin = FORCE_SESSION ? 10 * 60 + 15 : ny.etMin;
+      if (!day.orbSeedAttempted && effectiveEtMin >= SESSION.orbEndMin && effectiveEtMin < SESSION.closeMin) {
+        await seedOpeningRangeIfMidday(day, ALL_SYMBOLS, ny.dayKey);
+        day.orbSeedAttempted = true;
       }
 
       const { quotes, primaryErr, missing } = await fetchAllQuotes(ALL_SYMBOLS);
@@ -151,14 +168,9 @@ async function main() {
       if (missing.length > 0) console.warn(`[feed] missing quotes: ${missing.join(',')}`);
 
       for (const [sym, q] of quotes.entries()) {
-        updateSymbolState(day, sym, q, ny.etMin, volSeeds.get(sym) ?? null);
+        updateSymbolState(day, sym, q, effectiveEtMin, volSeeds.get(sym) ?? null);
       }
 
-      if ((inRegularSession || FORCE_SESSION) && ny.etMin >= SESSION.orbEndMin && ny.etMin < SESSION.closeMin) {
-        await seedOpeningRangeIfMidday(day, ALL_SYMBOLS, ny.dayKey);
-      }
-
-      const effectiveEtMin = FORCE_SESSION ? 10 * 60 + 15 : ny.etMin;
       const decision = decideOrders(day, { equity, positions, etMin: effectiveEtMin });
 
       console.log(
