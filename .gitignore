@@ -1,0 +1,7 @@
+.env
+*.env
+state/
+logs/
+transcripts.tar.gz
+node_modules/
+*.log
